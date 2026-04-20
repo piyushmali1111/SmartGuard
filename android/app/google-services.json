@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "802516554269",
+    "project_id": "smartguard-99d5a",
+    "storage_bucket": "smartguard-99d5a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:802516554269:android:5415140a1084f39ae86cf4",
+        "android_client_info": {
+          "package_name": "com.smartguard.smartguard"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCh2B6vdW6KFbEi1WQ_Z1UlJFo3uTaywx8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

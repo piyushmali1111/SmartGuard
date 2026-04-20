@@ -1,0 +1,784 @@
+SmartGuard
+Home Garage IoT System
+Complete Cursor AI Build Prompt + Hardware Guide
+
+This document contains everything Cursor AI needs to build the complete SmartGuard system from scratch — Flutter app, Firebase cloud, and hardware wiring.
+ 
+PART 1 — SYSTEM OVERVIEW
+
+1.1  What SmartGuard Does
+SmartGuard is a complete IoT-based smart garage system that replaces traditional single-key/remote garage openers with a secure, cloud-connected, multi-layered system. It detects human presence using RF signal analysis (no cameras), prevents accidental door closing on people, and allows remote control via a mobile app with biometric authentication.
+1.2  Full System Architecture
+The system has three layers that communicate in real-time:
+•	Flutter Mobile App  —  the user-facing interface (Android/iOS)
+•	Firebase Realtime Database  —  the cloud bridge between app and hardware
+•	ESP32 Hardware Network  —  physical garage controller with RFID, motor, sensors, and RF nodes
+
+Data flow:
+User taps Open in app  →  App authenticates (biometric/PIN)  →  App writes command to Firebase  →  ESP32 polls Firebase and reads command  →  ESP32 operates servo motor  →  ESP32 writes status back to Firebase  →  App reflects new status in real-time
+1.3  Project Components Summary
+Component	Purpose
+Flutter App	Remote control, monitoring, RSSI graph, logs, user management
+Firebase Realtime DB	Real-time sync between app and ESP32
+Firebase Cloud Messaging	Push notifications to phone (intrusion, safety lock)
+ESP32 Main Hub	Central controller — reads Firebase, controls motor, reads RFID
+ESP32/ESP8266 RF Nodes	2-3 nodes that send RF signals for presence detection
+RFID RC522	Physical card-based access authentication
+Servo Motor + Relay	Physically opens/closes the garage door
+LCD 16x2 I2C	Shows status on the garage wall
+LED + Buzzer	Visual and audio alerts
+ 
+PART 2 — FIREBASE CLOUD SETUP
+
+2.1  Database Structure (Complete JSON Schema)
+Create a Firebase Realtime Database and import this exact structure:
+{
+  "garage": {
+    "status": "closed",
+    "presence": false,
+    "safetyLock": false,
+    "command": "none",
+    "doorPosition": 0,
+    "lastUpdated": 0
+  },
+  "rssi": {
+    "node1": { "value": -65, "timestamp": 0, "variance": 0.0 },
+    "node2": { "value": -70, "timestamp": 0, "variance": 0.0 },
+    "node3": { "value": -68, "timestamp": 0, "variance": 0.0 }
+  },
+  "users": {},
+  "logs": {},
+  "alerts": {
+    "active": false,
+    "type": "none",
+    "message": "",
+    "timestamp": 0
+  }
+}
+2.2  Field Definitions
+Field	Description & Allowed Values
+garage.status	"open" | "closed" | "opening" | "closing"
+garage.presence	true = human detected in garage, false = clear
+garage.safetyLock	true = door is blocked from closing
+garage.command	"open" | "close" | "none"  — written by app, read+cleared by ESP32
+garage.doorPosition	0 to 100 (integer). 0 = fully closed, 100 = fully open
+garage.lastUpdated	ServerValue.timestamp — updated every time ESP32 writes anything
+rssi.nodeX.value	Current RSSI in dBm (negative integer, e.g. -65)
+rssi.nodeX.variance	Calculated variance of last 20 readings — used for presence detection
+alerts.type	"intrusion" | "safety_lock" | "unauthorized_rfid" | "none"
+logs (push key)	Object with: event, method ("APP"|"RFID"), user (uid), time, details
+2.3  Firebase Security Rules
+Paste these rules in Firebase Console > Realtime Database > Rules:
+{
+  "rules": {
+    "garage": { ".read": true, ".write": true },
+    "rssi": { ".read": true, ".write": false },
+    "users": {
+      ".read": true,
+      "$uid": { ".write": true }
+    },
+    "logs": { ".read": true, ".write": true },
+    "alerts": { ".read": true, ".write": false }
+  }
+}
+Note: rssi and alerts have write: false because only ESP32 writes to them via the Admin SDK or direct REST API (not the client app).
+ 
+PART 3 — FLUTTER APP: COMPLETE CURSOR PROMPT
+
+Copy everything below this line and paste it into Cursor as your project prompt. Be precise — do not skip any section.
+
+3.1  Project Setup Instructions for Cursor
+Tell Cursor:
+•	Create a new Flutter project: flutter create smartguard --org com.yourname
+•	Use Flutter 3.19+ and Dart 3.3+
+•	Run: flutterfire configure to auto-generate firebase_options.dart
+•	Create all folders and files exactly as specified in the architecture below
+•	Do not use any deprecated APIs
+3.2  pubspec.yaml — All Dependencies
+dependencies:
+  flutter:
+    sdk: flutter
+  firebase_core: ^2.24.2
+  firebase_database: ^10.4.9
+  firebase_messaging: ^14.7.10
+  flutter_local_notifications: ^16.3.0
+  flutter_riverpod: ^2.4.9
+  go_router: ^13.0.1
+  fl_chart: ^0.66.2
+  google_fonts: ^6.1.0
+  animate_do: ^3.3.4
+  lottie: ^3.0.0
+  intl: ^0.19.0
+  connectivity_plus: ^5.0.2
+  local_auth: ^2.1.8
+  shared_preferences: ^2.2.2
+  vibration: ^1.8.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+  build_runner: ^2.4.7
+3.3  Folder Architecture
+lib/
+├── main.dart
+├── firebase_options.dart          (auto-generated)
+├── core/
+│   ├── theme/
+│   │   ├── app_theme.dart         (ThemeData)
+│   │   └── app_colors.dart        (all color constants)
+│   ├── router/
+│   │   └── app_router.dart        (GoRouter + auth guard)
+│   └── constants/
+│       └── db_paths.dart          (Firebase path strings)
+├── models/
+│   ├── garage_state.dart
+│   ├── rssi_point.dart
+│   ├── log_entry.dart
+│   └── garage_user.dart
+├── services/
+│   ├── garage_service.dart
+│   └── notification_service.dart
+├── providers/
+│   ├── garage_provider.dart
+│   ├── rssi_provider.dart         (StateNotifier, rolling buffer 50pts)
+│   └── logs_provider.dart
+└── screens/
+    ├── auth/
+    │   └── pin_setup_screen.dart  (first-launch PIN setup)
+    ├── dashboard/
+    │   ├── dashboard_screen.dart
+    │   └── widgets/
+    │       ├── garage_visual_card.dart
+    │       ├── control_buttons.dart
+    │       ├── status_grid.dart
+    │       ├── mini_rssi_chart.dart
+    │       └── alert_banner.dart
+    ├── rssi/
+    │   └── rssi_graph_screen.dart
+    ├── logs/
+    │   └── logs_screen.dart
+    ├── access/
+    │   └── access_control_screen.dart
+    └── settings/
+        └── settings_screen.dart   (PIN change, biometric toggle)
+3.4  Design System — Colors & Theme
+File: lib/core/theme/app_colors.dart — define every color as a static const:
+Constant Name	Hex Value + Usage
+bg	#0A0A0A — scaffold background
+surface	#111111 — card backgrounds
+cardBorder	#1E1E1E — card borders (1px)
+navBg	#0D0D0D — bottom nav background
+navBorder	#1A1A1A — bottom nav top border
+textPrimary	#FFFFFF — all primary text
+textSecondary	#888888 — labels, subtitles
+textMuted	#444444 — timestamps, hints
+accent	#00D4FF — live indicators, node1 graph line, tapped chip
+node2Color	#A78BFA — RSSI node2 graph line
+node3Color	#FBBF24 — RSSI node3 graph line
+success	#4ADE80 — OPEN status, clear presence, online
+danger	#F87171 — alerts, intrusion, detected presence
+warning	#FBBF24 — safety lock active
+btnPrimary	#FFFFFF — primary button background
+btnPrimaryText	#000000 — primary button text
+Font: Google Fonts — Space Grotesk for ALL text throughout the app.
+ThemeData: Use useMaterial3: true, brightness: Brightness.dark. Override scaffoldBackgroundColor, cardColor, appBarTheme, elevatedButtonTheme, bottomNavigationBarTheme all to match the color palette above.
+
+3.6  Screen 2 — PIN Setup Screen
+File: lib/screens/auth/pin_setup_screen.dart
+Shown on first launch after login IF no PIN exists in SharedPreferences (key: garage_pin).
+Layout:
+•	Title: 'Set Your Security PIN' — Bold, white, centered
+•	Subtitle: 'This PIN will be required to open or close the garage' — grey
+•	4 PIN indicator dots — hollow white circles, filled white when digit entered
+•	Custom numpad grid (3 columns x 4 rows): digits 1-9, blank, 0, backspace
+•	Each numpad button: 64x64 white-bordered circle, dark background, white text, AnimatedContainer border on press
+•	After 4 digits entered: prompt again to confirm. If match, save to SharedPreferences and navigate to /
+•	On mismatch: shake animation on dots + 'PINs do not match' text
+3.7  Screen 3 — Dashboard Screen
+File: lib/screens/dashboard/dashboard_screen.dart
+Uses StreamProvider watching Firebase 'garage' node — completely real-time via WebSocket.
+
+AppBar:
+•	Left: 24x24 white square logo (borderRadius 6) with 'SG' black text + 'SmartGuard' bold white
+•	Right: connection status dot (green if stream active, red if error) + bell icon for notifications
+
+Alert Banner (conditional):
+•	Only renders when alerts.active == true in Firebase
+•	Red-tinted container (#F8717115 bg, #F87171 border) with warning icon
+•	Shows alerts.type and alerts.message text
+•	Animate in with FadeIn, animate out when alerts.active becomes false
+
+Garage Visual Card (220px height):
+•	Background: #111111, borderRadius 16, border 1px #1E1E1E
+•	When presence==true: border becomes #F87171 with 0.4 opacity (2px width)
+•	When status==open: add a very faint white glow (BoxShadow with white 0.05 opacity)
+•	Inside: Lottie animation — garage_open.json when open, garage_closed.json when closed
+•	Status pill at bottom: '● OPEN' in green or '● CLOSED' in grey or '● OPENING...' with spinner
+•	Door progress bar: TweenAnimationBuilder animated LinearProgressIndicator showing doorPosition
+
+Authentication Gate for Control Buttons (CRITICAL):
+The OPEN and CLOSE buttons never send commands directly. They always authenticate first.
+Auth flow in a reusable authenticateAndRun(VoidCallback action) method:
+•	Step 1: Check if SharedPreferences has 'trusted_until' timestamp > now (2-min session). If yes, skip auth and run action directly.
+•	Step 2: Try local_auth biometric: LocalAuthentication().authenticate(localizedReason: 'Authenticate to control the garage', options: AuthenticationOptions(biometricOnly: false, stickyAuth: true))
+•	Step 3: If biometric not available OR device not supported: show PIN bottom sheet (custom numpad, same style as setup screen). Verify entered PIN against SharedPreferences 'garage_pin'.
+•	Step 4: On success — set SharedPreferences 'trusted_until' = now + 2 minutes. Show countdown 'Trusted for X:XX' in cyan near buttons. Run the action.
+•	Step 5: On failure — show red SnackBar 'Authentication failed'. Increment SharedPreferences 'failed_attempts'. After 3 failures: lock for 30 seconds (countdown shown). Log event AUTH_FAILED to Firebase logs.
+
+OPEN Button:
+•	Shows unlock icon (`lock_open_rounded`) + 'OPEN' text
+•	Disabled (opacity 0.3) when: status=='open' OR status=='opening' OR status=='closing'
+•	On tap: call authenticateAndRun(() => garageService.sendCommand('open') + writeLog(DOOR_OPENED, APP))
+•	While command!='none' AND status!='open': show CircularProgressIndicator inside button
+
+CLOSE Button:
+•	Shows lock icon (`lock_rounded`) + 'CLOSE' or 'LOCKED'
+•	Disabled when: safetyLock==true OR presence==true OR status=='closed'
+•	When tapped while disabled: show tooltip 'Safety lock active — human detected'
+•	On tap: authenticateAndRun(() => show confirmation dialog 'Ensure no one is inside' then sendCommand('close'))
+
+Status Cards (2x2 Grid, aspect ratio 1.4):
+Card	Icon | Value | Color
+Presence	person_search | 'Detected' (red) or 'Clear' (green)
+Safety Lock	lock | 'Active' (amber) or 'Inactive' (grey)
+ESP32 Status	wifi | 'Online' (green) if lastUpdated < 30s ago, else 'Offline' (red)
+Last Event	bolt | formatted time string from lastUpdated timestamp
+
+Mini RF Signal Preview Card:
+•	Title 'RF Signal' left, pulsing '● LIVE' cyan badge right (AnimationController fade in/out loop)
+•	Small fl_chart LineChart, height 80px, node1 data only, no axes, cyan line #00D4FF, 6% fill
+•	'Tap to view full RF monitor →' text in #444 at bottom
+•	GestureDetector onTap navigates to /rssi
+
+Quick Action Row (2 tiles):
+•	'Activity Logs' tile — history icon, navigates to /logs
+•	'Access Control' tile — people icon, navigates to /access
+
+Bottom Navigation Bar (persistent, 4 tabs):
+•	Tabs: Home (house icon), RF Graph (bar chart icon), Logs (list icon), Access (people icon)
+•	Active: white icon + white label. Inactive: #444 icon + #444 label
+•	Background #0D0D0D, top border 1px #1A1A1A, no elevation
+•	Navigation via GoRouter context.go('/route')
+3.8  Screen 4 — RSSI Real-Time Graph
+File: lib/screens/rssi/rssi_graph_screen.dart
+State: RssiNotifier (StateNotifier) listens simultaneously to rssi/node1, rssi/node2, rssi/node3 in Firebase. Maintains a Map<String, List<RssiPoint>> with rolling 50-point buffer per node. When Firebase value changes for any node, a new RssiPoint(time: DateTime.now(), value: data['value']) is appended and the oldest removed if buffer > 50.
+
+Node Selector Chips (horizontal row):
+•	Options: 'All', 'Node 1', 'Node 2', 'Node 3'
+•	Selected: #00D4FF15 bg, #00D4FF40 border, #00D4FF text
+•	Unselected: #111111 bg, #1E1E1E border, #666666 text
+•	Filtering is client-side — changes which line(s) are drawn on chart
+
+Current Values Row (3 mini cards):
+•	Node 1: latest value in cyan (#00D4FF bold), label 'NODE 1' in #555
+•	Node 2: latest value in violet (#A78BFA bold)
+•	Node 3: latest value in amber (#FBBF24 bold)
+•	Each card has a 2px left border in its node color
+
+Main Chart (fl_chart LineChart, Expanded height):
+•	Background: transparent (card provides #111111 bg)
+•	Y-axis: -100 to -40 dBm, labels in #333, interval 20, reserved size 42
+•	X-axis: hidden
+•	Grid: faint horizontal lines only, color #1A1A1A
+•	Node1 line: color #00D4FF, width 2, curveSmoothness 0.3, belowBarData fill #00D4FF 6% opacity
+•	Node2 line: color #A78BFA, width 1.5, no fill
+•	Node3 line: color #FBBF24, width 1.5, no fill
+•	Tooltip: dark #1A1A1A bg, shows 'X.X dBm' in the respective node color
+•	Animated update duration: 250ms
+
+Variance Analysis Panel:
+Calculate variance from last 20 points: variance = sum((x - mean)^2) / n
+•	Threshold: 5.0. If variance > 5.0 → that node is 'Active' (human movement detected)
+•	Active state card: #F8717108 bg, #F8717130 border, value in red, '⚠ Active' label
+•	Normal state card: #111111 bg, #1E1E1E border, value in white
+3.9  Screen 5 — Activity Logs
+File: lib/screens/logs/logs_screen.dart
+Data: StreamProvider on Firebase 'logs' node, limitToLast(50), sorted descending by time.
+
+Filter chips row (horizontal scroll, no scrollbar):
+•	Options: 'All', 'Door', 'Security', 'RFID'
+•	'All' default: white bg, black text. Others: dark bg, border, grey text
+•	Filtering is client-side based on event string category
+
+Log list items:
+Event Type	Icon Container Color | Icon | Text Color
+DOOR_OPENED	#4ADE8015 bg | unlock icon | #4ADE80 title
+DOOR_CLOSED	#11111 bg | lock icon | white title
+INTRUSION	#F8717115 bg | warning icon | #F87171 title
+UNAUTHORIZED_RFID	#F8717115 bg | block icon | #F87171 title
+SAFETY_LOCK	#FBBF2415 bg | lock icon | #FBBF24 title
+AUTH_FAILED	#F8717115 bg | fingerprint icon | #F87171 title
+RFID_SCAN	#11111 bg | nfc icon | white title
+Each item: 40x40 icon container (radius 10) | event name + 'via APP/RFID' subtitle | formatted timestamp right-aligned. Separator: 1px #111111 line.
+3.10  Screen 6 — Access Control
+File: lib/screens/access/access_control_screen.dart
+Data: StreamBuilder on Firebase 'users' node.
+
+Search bar:
+•	Dark card #111111, border #1E1E1E, radius 10, search icon #444, placeholder in #444
+
+User list items:
+•	Avatar: 44x44 square (radius 10). Owner: white bg + black initials. Member: #1A1A1A bg + #666 initials. First 2 initials of full name.
+•	Name in white, role badge (OWNER: amber tint, MEMBER: cyan tint), RFID UID in #444
+•	Right: '...' opens BottomSheet with options: Edit RFID | Change Role | Remove User (red text)
+
+Add User Bottom Sheet:
+•	Fields: Full Name, Email, RFID UID (optional)
+•	Info card: 'Scan card on physical scanner to auto-fill UID' in cyan-tinted box
+•	FAB: white square button (radius 14) with black + icon, bottom-right
+
+3.11  Screen 7 — Settings Screen
+File: lib/screens/settings/settings_screen.dart
+Accessible via profile/gear icon in AppBar.
+•	Change PIN option: authenticates with biometric first, then shows new PIN setup
+•	Biometric toggle: enable/disable biometric auth (falls back to PIN only)
+•	Sign out button: Navigates to /login (or effectively closes app state)
+•	App version shown at bottom in #444
+3.12  Push Notifications
+File: lib/services/notification_service.dart
+On initialize():
+•	Request permission (alert: true, badge: true, sound: true)
+•	Create Android notification channel 'smartguard_high' with Importance.high
+•	Subscribe to FCM topic 'garage_alerts' via FirebaseMessaging.instance.subscribeToTopic
+•	Handle foreground messages with flutter_local_notifications
+•	Handle background messages with FirebaseMessaging.onBackgroundMessage (top-level function)
+
+Notification types sent by ESP32:
+Trigger	Title | Body
+Unauthorized RFID scan	"Security Alert" | "Unknown card scanned at garage"
+Presence detected unexpectedly	"Intrusion Alert" | "Movement detected in garage"
+Safety lock activated	"Safety Lock" | "Garage door blocked — person detected"
+Door opened remotely	"Garage Opened" | "Your garage was opened via app"
+3.13  GoRouter Configuration
+File: lib/core/router/app_router.dart
+Routes: / (dashboard) | /rssi | /logs | /access | /settings | /pin-setup
+Auth redirect: If no PIN found in SharedPreferences, explicitly redirect to /pin-setup.
+3.14  Key Implementation Rules for Cursor
+•	ALWAYS use ref.watch() in build methods, ref.read() in callbacks only — never the other way
+•	ALWAYS cancel Firebase listeners in dispose() — store StreamSubscription references
+•	ALWAYS use ServerValue.timestamp for Firebase writes, never DateTime.now().millisecondsSinceEpoch
+•	The command field resets to 'none' by ESP32 after execution. Show loading spinner on buttons while command != 'none' to indicate pending state
+•	RSSI StateNotifier: buffer max 50 points. On each Firebase onValue event, add point and remove first if length > 50
+•	Variance calculation uses only the last 20 points from the buffer even if buffer has 50
+•	Shimmer loading states: dark base #111111, highlight #1A1A1A
+•	All error states: red-tinted card with error message + retry button
+•	Use HapticFeedback.mediumImpact() on every button tap
+•	Use HapticFeedback.heavyImpact() when alert banner appears
+•	After successful auth: set SharedPreferences 'trusted_until' = DateTime.now().add(Duration(minutes: 2)).millisecondsSinceEpoch
+•	Show trusted session countdown near control buttons: update every second with Timer.periodic
+ 
+PART 4 — HARDWARE GUIDE
+
+*Note: Ready-to-flash C++ scripts are available directly in this project's `hardware/` folder!*
+This section is for you (the builder). It explains every physical component, how to wire them, and what firmware logic to implement.
+4.1  Complete Parts List
+Component	Quantity | Purpose
+ESP32 DevKit v1 (30-pin)	3x — 1x Main Hub + 2x RF Nodes
+NodeMCU ESP8266	1x — 3rd RF Node (optional, cheaper)
+RFID RC522 Module	1x — Physical card reader at garage door
+RFID Cards / Key Fobs	2–3x — One per authorized user
+Servo Motor (MG995 or SG90)	1x — Simulates/operates door lock/mechanism
+5V Relay Module (single)	1x — For future high-current motor upgrade
+LCD 16x2 with I2C module	1x — Status display outside garage
+LEDs (Red + Green)	2x — Visual status indicators
+Active Buzzer (5V)	1x — Audio alerts
+330Ω Resistors	4x — LED current limiting
+Breadboard (full size)	1x — For prototyping
+Jumper wires (M-M, M-F)	40x — Connections
+USB cables (Micro-USB)	4x — One per ESP32/ESP8266
+5V power supply or USB hub	1x — Power all nodes simultaneously
+4.2  ESP32 Main Hub — Pin Wiring
+This is the central controller. Connect everything to it:
+Component / Pin	ESP32 Pin | Notes
+RFID RC522 — SDA/SS	GPIO 5 (SS) — chip select
+RFID RC522 — SCK	GPIO 18 — SPI clock
+RFID RC522 — MOSI	GPIO 23 — SPI data out
+RFID RC522 — MISO	GPIO 19 — SPI data in
+RFID RC522 — RST	GPIO 22 — reset pin
+RFID RC522 — 3.3V	3.3V pin — DO NOT use 5V (will damage RC522)
+RFID RC522 — GND	GND
+Servo Motor — Signal	GPIO 13 — PWM signal
+Servo Motor — VCC	5V (external supply or Vin pin)
+Servo Motor — GND	GND (shared with ESP32 GND)
+LCD I2C — SDA	GPIO 21 — I2C data
+LCD I2C — SCL	GPIO 22 — I2C clock (CAUTION: also used by RFID RST — use GPIO 4 for RFID RST instead)
+LCD I2C — VCC	5V
+LCD I2C — GND	GND
+Green LED — Anode	GPIO 25 → 330Ω resistor → LED → GND
+Red LED — Anode	GPIO 26 → 330Ω resistor → LED → GND
+Buzzer — Positive	GPIO 27 — active buzzer, no resistor needed
+Buzzer — Negative	GND
+IMPORTANT PIN CONFLICT FIX: Move RFID RST to GPIO 4 since GPIO 22 is used by I2C SCL. Update your code accordingly.
+4.3  RF Node Wiring (ESP32 Node 1 & 2 / ESP8266 Node 3)
+RF nodes are simple — they only need power and WiFi. No additional components required. Each node just connects to WiFi, measures its own WiFi RSSI between itself and the main ESP32's WiFi signal, and writes to Firebase.
+•	Power: USB 5V to each node
+•	No additional wiring needed — RSSI detection is purely software/radio
+•	Place nodes at different positions around the garage (corners, opposite walls)
+•	Spacing: at least 1.5 meters between nodes for meaningful signal variation
+4.4  Physical Placement Diagram
+Top-down view of garage placement:
+  [Node 1 ESP32]                    [Node 2 ESP32]
+  (front-left corner)               (front-right corner)
+       |                                   |
+       |          GARAGE INTERIOR          |
+       |                                   |
+       |   [Node 3 ESP8266 - rear center]  |
+       |                                   |
+  [DOOR]══════════════════════════════[DOOR]
+     |
+  [RFID Reader + LCD mounted on wall outside]
+  [ESP32 Main Hub mounted inside near door]
+4.5  ESP32 Main Hub Firmware Logic
+Arduino IDE setup: Board = ESP32 Dev Module. Libraries to install via Library Manager:
+•	Firebase ESP32 Client by Mobizt (version 4.x)
+•	MFRC522 by GithubCommunity
+•	ESP32Servo by Kevin Harrington
+•	LiquidCrystal_I2C by Frank de Brabander
+
+Global Variables:
+#include <WiFi.h>
+#include <FirebaseESP32.h>
+#include <MFRC522.h>
+#include <ESP32Servo.h>
+#include <LiquidCrystal_I2C.h>
+
+#define WIFI_SSID "YourWiFiName"
+#define WIFI_PASSWORD "YourWiFiPassword"
+#define FIREBASE_HOST "your-project.firebaseio.com"
+#define FIREBASE_AUTH "your-database-secret"
+
+// Pin definitions
+#define SS_PIN 5
+#define RST_PIN 4
+#define SERVO_PIN 13
+#define LED_GREEN 25
+#define LED_RED 26
+#define BUZZER_PIN 27
+
+FirebaseData fbdo;
+FirebaseAuth auth;
+FirebaseConfig config;
+MFRC522 rfid(SS_PIN, RST_PIN);
+Servo garageServo;
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Authorized RFID UIDs (add your card UIDs here)
+String authorizedCards[] = {"AB12CD34", "EF56GH78"};
+int numCards = 2;
+
+// State variables
+bool presenceDetected = false;
+bool safetyLockActive = false;
+String garageStatus = "closed";
+int doorPosition = 0; // 0=closed, 100=open
+
+setup() function:
+void setup() {
+  Serial.begin(115200);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+
+  config.host = FIREBASE_HOST;
+  config.signer.tokens.legacy_token = FIREBASE_AUTH;
+  Firebase.begin(&config, &auth);
+  Firebase.reconnectWiFi(true);
+
+  SPI.begin();
+  rfid.PCD_Init();
+  garageServo.attach(SERVO_PIN);
+  garageServo.write(0); // start closed
+
+  lcd.init(); lcd.backlight();
+  lcd.setCursor(0,0); lcd.print('SmartGuard');
+  lcd.setCursor(0,1); lcd.print('Starting...');
+
+  pinMode(LED_GREEN, OUTPUT);
+  pinMode(LED_RED, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(LED_GREEN, HIGH); // green on = system ready
+}
+
+loop() function — main logic every 500ms:
+void loop() {
+  // 1. Read presence from Firebase (written by RF nodes)
+  Firebase.getBool(fbdo, '/garage/presence', &presenceDetected);
+  Firebase.getBool(fbdo, '/garage/safetyLock', &safetyLockActive);
+
+  // 2. Check for app command
+  String command = '';
+  Firebase.getString(fbdo, '/garage/command', &command);
+
+  if (command == 'open' && !presenceDetected) {
+    openDoor();
+    Firebase.setString(fbdo, "/garage/command", "none");
+  }
+  if (command == 'close' && !presenceDetected && !safetyLockActive) {
+    closeDoor();
+    Firebase.setString(fbdo, "/garage/command", "none");
+  }
+
+  // 3. Safety lock check — if presence and door is closing, reverse
+  if (presenceDetected && garageStatus == 'closing') {
+    reverseDoor();
+    activateSafetyLock();
+  }
+
+  // 4. Check RFID
+  checkRFID();
+
+  // 5. Update LCD and LEDs
+  updateDisplay();
+
+  // 6. Update lastUpdated timestamp in Firebase
+  Firebase.setTimestamp(fbdo, "/garage/lastUpdated");
+
+  delay(500);
+}
+
+openDoor() and closeDoor() functions:
+void openDoor() {
+  garageStatus = "opening";
+  Firebase.setString(fbdo, "/garage/status", "opening");
+  // Gradually rotate servo from 0 to 90 degrees (adjust for your door)
+  for (int pos = 0; pos <= 90; pos++) {
+    garageServo.write(pos);
+    // Update doorPosition in Firebase every 10 degrees
+    if (pos % 10 == 0) {
+      Firebase.setInt(fbdo, '/garage/doorPosition', map(pos, 0, 90, 0, 100));
+    }
+    delay(15);
+  }
+  garageStatus = "open";
+  Firebase.setString(fbdo, "/garage/status", "open");
+  Firebase.setInt(fbdo, "/garage/doorPosition", 100);
+}
+
+void closeDoor() {
+  garageStatus = "closing";
+  Firebase.setString(fbdo, "/garage/status", "closing");
+  for (int pos = 90; pos >= 0; pos--) {
+    // Safety check every step
+    if (presenceDetected) { reverseDoor(); return; }
+    garageServo.write(pos);
+    if (pos % 10 == 0) {
+      Firebase.setInt(fbdo, '/garage/doorPosition', map(pos, 0, 90, 0, 100));
+    }
+    delay(15);
+  }
+  garageStatus = "closed";
+  Firebase.setString(fbdo, "/garage/status", "closed");
+  Firebase.setInt(fbdo, "/garage/doorPosition", 0);
+}
+
+checkRFID() function:
+void checkRFID() {
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
+  String uid = '';
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    uid += String(rfid.uid.uidByte[i], HEX);
+  }
+  uid.toUpperCase();
+  bool authorized = false;
+  for (int i = 0; i < numCards; i++) {
+    if (uid == authorizedCards[i]) { authorized = true; break; }
+  }
+  if (authorized) {
+    if (garageStatus == "closed") openDoor();
+    else closeDoor();
+    Firebase.setString(fbdo, "/logs/" + String(millis()), 
+      "{event:RFID_SCAN,method:RFID,details:Authorized card " + uid + "}");
+  } else {
+    triggerIntruderAlert();
+    Firebase.setString(fbdo, "/logs/" + String(millis()),
+      "{event:UNAUTHORIZED_RFID,method:RFID,details:Unknown card " + uid + "}");
+  }
+  rfid.PICC_HaltA();
+}
+
+Alert and display functions:
+void triggerIntruderAlert() {
+  Firebase.setBool(fbdo, "/alerts/active", true);
+  Firebase.setString(fbdo, "/alerts/type", "intrusion");
+  Firebase.setString(fbdo, "/alerts/message", "Unauthorized RFID scan detected");
+  digitalWrite(LED_RED, HIGH);
+  digitalWrite(LED_GREEN, LOW);
+  // Beep pattern: 3 short beeps
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(BUZZER_PIN, HIGH); delay(200);
+    digitalWrite(BUZZER_PIN, LOW); delay(200);
+  }
+}
+
+void activateSafetyLock() {
+  Firebase.setBool(fbdo, "/garage/safetyLock", true);
+  Firebase.setBool(fbdo, "/alerts/active", true);
+  Firebase.setString(fbdo, "/alerts/type", "safety_lock");
+  Firebase.setString(fbdo, "/alerts/message", "Human detected — door blocked");
+  digitalWrite(BUZZER_PIN, HIGH); // continuous buzz
+}
+
+void updateDisplay() {
+  lcd.clear();
+  lcd.setCursor(0,0);
+  lcd.print(garageStatus == "open" ? "OPEN" : "CLOSED");
+  lcd.setCursor(0,1);
+  lcd.print(presenceDetected ? "HUMAN DETECTED" : "CLEAR");
+}
+4.6  RF Node Firmware (For Each Node)
+Flash this to each RF node ESP32/ESP8266. Each node measures RSSI between itself and the garage WiFi network and uploads to Firebase:
+#include <WiFi.h>           // ESP8266: use <ESP8266WiFi.h>
+#include <FirebaseESP32.h>  // ESP8266: use <FirebaseESP8266.h>
+
+#define NODE_ID "node1"   // Change to "node2", "node3" per device
+#define WIFI_SSID "YourWiFiName"
+#define WIFI_PASSWORD "YourWiFiPassword"
+#define FIREBASE_HOST "your-project.firebaseio.com"
+#define FIREBASE_AUTH "your-database-secret"
+
+// RSSI sliding window for variance calculation
+const int WINDOW_SIZE = 20;
+float rssiBuffer[WINDOW_SIZE];
+int bufferIndex = 0;
+bool bufferFull = false;
+const float VARIANCE_THRESHOLD = 5.0;
+
+void setup() {
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+  // Firebase init same as main hub
+}
+
+void loop() {
+  // Read RSSI between this node and the WiFi router
+  float rssi = WiFi.RSSI();
+
+  // Add to sliding window
+  rssiBuffer[bufferIndex] = rssi;
+  bufferIndex = (bufferIndex + 1) % WINDOW_SIZE;
+  if (bufferIndex == 0) bufferFull = true;
+
+  // Calculate variance
+  int count = bufferFull ? WINDOW_SIZE : bufferIndex;
+  float sum = 0;
+  for (int i = 0; i < count; i++) sum += rssiBuffer[i];
+  float mean = sum / count;
+  float variance = 0;
+  for (int i = 0; i < count; i++)
+    variance += (rssiBuffer[i] - mean) * (rssiBuffer[i] - mean);
+  variance /= count;
+
+  // Determine presence
+  bool presence = (variance > VARIANCE_THRESHOLD);
+
+  // Write to Firebase
+  String path = "/rssi/" + String(NODE_ID);
+  Firebase.setFloat(fbdo, path + '/value', rssi);
+  Firebase.setFloat(fbdo, path + '/variance', variance);
+  Firebase.setTimestamp(fbdo, path + '/timestamp');
+
+  // If this node detects presence, update garage/presence
+  // Main hub validates: requires 2+ nodes to confirm
+  if (presence) {
+    Firebase.setBool(fbdo, "/garage/presence", true);
+  }
+
+  delay(200); // 5 readings per second
+}
+4.7  Presence Detection Logic — Multi-Node Validation
+The main hub should validate presence using a consensus rule to reduce false positives:
+// In main hub loop() — check how many nodes report high variance
+int activeNodes = 0;
+float var1, var2, var3;
+Firebase.getFloat(fbdo, "/rssi/node1/variance", &var1);
+Firebase.getFloat(fbdo, "/rssi/node2/variance", &var2);
+Firebase.getFloat(fbdo, "/rssi/node3/variance", &var3);
+if (var1 > 5.0) activeNodes++;
+if (var2 > 5.0) activeNodes++;
+if (var3 > 5.0) activeNodes++;
+// Only set presence=true if 2 or more nodes detect movement
+bool confirmedPresence = (activeNodes >= 2);
+Firebase.setBool(fbdo, "/garage/presence", confirmedPresence);
+// Also clear safety lock if presence is gone
+if (!confirmedPresence) {
+  Firebase.setBool(fbdo, "/garage/safetyLock", false);
+  Firebase.setBool(fbdo, "/alerts/active", false);
+  Firebase.setString(fbdo, "/alerts/type", "none");
+}
+4.8  FCM Push Notification from ESP32
+Send notifications to the Flutter app from ESP32 using HTTP POST:
+#include <HTTPClient.h>
+
+void sendNotification(String title, String body) {
+  HTTPClient http;
+  http.begin("https://fcm.googleapis.com/fcm/send");
+  http.addHeader("Authorization", "key=YOUR_FCM_SERVER_KEY");
+  http.addHeader("Content-Type", "application/json");
+  String payload = "{";
+  payload += "\"to\":\"/topics/garage_alerts\",";
+  payload += "\"notification\":{";
+  payload += "\"title\":\"" + title + "\",";
+  payload += "\"body\":\"" + body + "\"";
+  payload += "}}";
+  http.POST(payload);
+  http.end();
+}
+// Usage: sendNotification('Security Alert', 'Unknown card scanned');
+4.9  How the Full System Works — End to End
+Normal open via app:
+•	User opens app → biometric/PIN challenge → taps OPEN → app writes garage/command = 'open' to Firebase
+•	ESP32 polls Firebase every 500ms → reads command='open' → calls openDoor() → servo rotates → writes status='open', doorPosition updates 0→100, command='none'
+•	Flutter StreamProvider detects status change → Lottie animation plays → progress bar fills → status pill shows OPEN
+Normal open via RFID:
+•	User taps card on RC522 → ESP32 reads UID → checks authorizedCards array → if authorized, calls openDoor() → writes log entry to Firebase → app sees log update in real-time
+Safety lock scenario:
+•	Door starts closing → a person walks into garage → RF nodes detect RSSI variance spike → 2+ nodes confirm → main hub sets presence=true, safetyLock=true → closeDoor() checks presence flag mid-loop → stops servo + reverses → writes alerts/active=true → FCM notification sent → app shows red alert banner + CLOSE button disabled
+Intrusion scenario:
+•	Unknown card scanned → ESP32 sets alerts/type='unauthorized_rfid' → LED turns red → buzzer beeps 3 times → Firebase alerts node updated → Flutter app gets real-time update → alert banner shown → FCM notification delivered to phone
+ 
+PART 5 — TESTING CHECKLIST
+
+5.1  App Testing
+Test Case	Expected Result
+Login with valid credentials	Navigates to dashboard, green dot in AppBar
+Login with wrong password	Red SnackBar with error message
+First launch after login (no PIN)	Redirects to PIN setup screen
+PIN setup — mismatch	Shake animation + 'PINs do not match'
+Tap OPEN button	Biometric prompt appears
+Biometric success	Command sent, loading spinner on button
+Biometric fail 3 times	30-second lockout with countdown
+Within 2-min trusted session	No re-auth prompt, direct command
+Presence=true in Firebase	CLOSE button shows LOCKED, red card border
+safetyLock=true	Close button disabled with tooltip
+alerts.active=true	Red banner animates in at top
+RSSI values update in Firebase	Mini chart updates, graph screen animates
+Variance > 5.0 on node	Red border variance card, Active label
+Log entry added to Firebase	Appears at top of logs list
+5.2  Hardware Testing
+Test Case	Expected Result
+ESP32 boots and connects to WiFi	Serial monitor shows 'Connected'
+Firebase connection	Serial shows 'Firebase Connected'
+Known RFID card scan	Servo opens, LCD shows OPEN, green LED
+Unknown RFID card scan	Red LED, 3 buzzer beeps, alert in Firebase
+Move hand near RF nodes	RSSI variance spikes in Firebase, presence=true
+Keep hand still (car simulation)	Variance stays low, presence=false
+Send open from app	ESP32 receives command, servo opens in ~2s
+Close command with presence	Command blocked, safety lock activates
+Remove presence, try close	Door closes normally
+Power cycle ESP32	Reconnects, reads last Firebase state
+ 
+PART 6 — COMMON ISSUES & FIXES
+
+Issue	Fix
+RFID not reading cards	Check 3.3V (not 5V) power to RC522. Reseat SPI wires.
+Firebase timeout on ESP32	Increase Firebase response timeout in config: config.timeout.serverResponse = 10 * 1000
+Servo jitters or doesn't move	Use external 5V power for servo, not ESP32's 3.3V. Share GND with ESP32.
+LCD shows garbled text	Wrong I2C address. Use 0x27 or try 0x3F. Run I2C scanner sketch to confirm.
+RSSI variance too sensitive (false positives)	Raise threshold from 5.0 to 8.0 or 10.0. Also increase delay between readings.
+RSSI variance too low (misses presence)	Move nodes closer to center of garage. Lower threshold to 3.0.
+Flutter StreamProvider not updating	Check Firebase rules allow read. Check internet connection. Add error handler.
+Biometric auth not working on phone	Ensure fingerprint is enrolled in phone settings. Check uses-permission in AndroidManifest.xml.
+FCM notifications not received	Verify FCM server key. Check topic subscription. Test with Firebase Console 'Send test message'.
+Command stuck in Firebase (not resetting to 'none')	Check ESP32 serial for Firebase write errors. Ensure FIREBASE_AUTH is correct database secret.
+— End of SmartGuard Complete Build Guide —
+Good luck with your build!

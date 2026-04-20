@@ -1,0 +1,35 @@
+{
+  "garage": {
+    "status": "closed",
+    "presence": false,
+    "safetyLock": false,
+    "command": "none",
+    "doorPosition": 0,
+    "lastUpdated": 0
+  },
+  "rssi": {
+    "node1": {
+      "value": -65,
+      "timestamp": 0,
+      "variance": 0.0
+    },
+    "node2": {
+      "value": -70,
+      "timestamp": 0,
+      "variance": 0.0
+    },
+    "node3": {
+      "value": -68,
+      "timestamp": 0,
+      "variance": 0.0
+    }
+  },
+  "users": {},
+  "logs": {},
+  "alerts": {
+    "active": false,
+    "type": "none",
+    "message": "",
+    "timestamp": 0
+  }
+}

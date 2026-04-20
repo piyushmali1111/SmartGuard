@@ -1,0 +1,26 @@
+{
+  "rules": {
+    "garage": {
+      ".read": true,
+      ".write": true
+    },
+    "rssi": {
+      ".read": true,
+      ".write": false
+    },
+    "users": {
+      ".read": true,
+      "$uid": {
+        ".write": true
+      }
+    },
+    "logs": {
+      ".read": true,
+      ".write": true
+    },
+    "alerts": {
+      ".read": true,
+      ".write": false
+    }
+  }
+}
